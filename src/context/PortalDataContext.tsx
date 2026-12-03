@@ -159,9 +159,9 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
     try {
       // Parallel background revalidation
       const [accRes, catRes, txRes] = await Promise.all([
-        fetch("/api/v1/accounts", { headers }).catch(() => null),
-        fetch("/api/v1/categories", { headers }).catch(() => null),
-        fetch("/api/v1/transactions?limit=1000", { headers }).catch(() => null),
+        fetch("/api/v1/accounts", { headers, cache: "no-store" }).catch(() => null),
+        fetch("/api/v1/categories", { headers, cache: "no-store" }).catch(() => null),
+        fetch("/api/v1/transactions?limit=2500", { headers, cache: "no-store" }).catch(() => null),
       ]);
 
       if (accRes && accRes.ok) {
@@ -682,9 +682,21 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
     };
     window.addEventListener("online", handleOnline);
 
+    // Refresh data when PWA/tab returns to foreground (critical for iOS PWA resume)
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        processSyncQueue(true);
+        refreshAllData(false);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    window.addEventListener("focus", handleVisibilityOrFocus);
+
     return () => {
       window.removeEventListener("storage", handleStorage);
       window.removeEventListener("online", handleOnline);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
     };
   }, [hydrateFromCache, refreshAllData, processSyncQueue]);
 
