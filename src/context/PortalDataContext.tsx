@@ -46,6 +46,8 @@ interface PortalDataContextType {
   syncStatus: string | null;
   isSyncing: boolean;
   isLoading: boolean;
+  unsyncedCount: number;
+  retrySync: () => Promise<void>;
   
   // Data actions (Optimistic local-first + silent cloud sync)
   addTransaction: (txData: {
@@ -120,10 +122,29 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [unsyncedCount, setUnsyncedCount] = useState(0);
 
   const isSyncingRef = useRef(false);
   const resyncRequestedRef = useRef(false);
   const prefetchedTabs = useRef<Set<string>>(new Set());
+
+  const recalculateUnsyncedCount = useCallback(() => {
+    try {
+      const readLen = (key: string) => {
+        const raw = localStorage.getItem(key);
+        const arr = raw ? JSON.parse(raw) : [];
+        return Array.isArray(arr) ? arr.length : 0;
+      };
+      const total =
+        readLen("pending_sync_categories") +
+        readLen("pending_sync_transactions") +
+        readLen("pending_edit_transactions") +
+        readLen("pending_delete_transactions");
+      setUnsyncedCount(total);
+    } catch {
+      setUnsyncedCount(0);
+    }
+  }, []);
 
   // 1. Initial Instant Cache Hydration (0ms load time)
   const hydrateFromCache = useCallback(() => {
@@ -145,10 +166,11 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
       if (cachedAcc || cachedTx) {
         setIsLoading(false);
       }
+      recalculateUnsyncedCount();
     } catch (e) {
       console.error("Hydration from cache failed", e);
     }
-  }, []);
+  }, [recalculateUnsyncedCount]);
 
   // 2. Fetch fresh data in background (Stale-While-Revalidate)
   const refreshAllData = useCallback(async (force = false) => {
@@ -370,6 +392,7 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
       else localStorage.setItem("pending_delete_transactions", JSON.stringify(remainingDeletes));
 
       const totalLeft = remainingCats.length + remainingTxs.length + remainingEdits.length + remainingDeletes.length;
+      setUnsyncedCount(totalLeft);
       if (authExpired) {
         setSyncStatus("Session expired — please log in again");
       } else if (totalLeft > 0) {
@@ -481,6 +504,7 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
             currency: txData.currency,
           });
           localStorage.setItem("pending_sync_transactions", JSON.stringify(queue));
+          recalculateUnsyncedCount();
         } catch (err) {
           console.error("Local queue failed", err);
         }
@@ -806,6 +830,12 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
     };
   }, [hydrateFromCache, refreshAllData, processSyncQueue]);
 
+  const retrySync = useCallback(async () => {
+    recalculateUnsyncedCount();
+    await processSyncQueue(false);
+    await refreshAllData(true);
+  }, [recalculateUnsyncedCount, processSyncQueue, refreshAllData]);
+
   const value = useMemo(
     () => ({
       user,
@@ -818,6 +848,8 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
       syncStatus,
       isSyncing,
       isLoading,
+      unsyncedCount,
+      retrySync,
       addTransaction,
       updateTransaction,
       deleteTransaction,
@@ -837,6 +869,8 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
       syncStatus,
       isSyncing,
       isLoading,
+      unsyncedCount,
+      retrySync,
       addTransaction,
       updateTransaction,
       deleteTransaction,

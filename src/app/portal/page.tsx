@@ -797,7 +797,14 @@ export default function PortalDashboard() {
                       <span>{cat.icon}</span>
                     </div>
                     <div>
-                      <p className="text-sm sm:text-base font-bold text-white truncate max-w-[180px]">{tx.title}</p>
+                      <div className="flex items-center gap-2">
+                        <p className="text-sm sm:text-base font-bold text-white truncate max-w-[180px]">{tx.title}</p>
+                        {(tx.isPendingSync || tx._id?.startsWith("temp_")) && (
+                          <span className="shrink-0 rounded-md bg-amber-500/20 border border-amber-500/40 px-1.5 py-0.5 text-[10px] font-bold text-amber-300 uppercase">
+                            Unsynced
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-slate-400 mt-0.5">
                         {new Date(tx.date).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
                       </p>

@@ -18,7 +18,14 @@ function PortalNavContent({
   themeColor: string;
 }) {
   const pathname = usePathname();
-  const { prefetchTab } = usePortalData();
+  const { prefetchTab, unsyncedCount, syncStatus, isSyncing, retrySync } = usePortalData();
+
+  const isAuthExpired = syncStatus?.toLowerCase().includes("session expired");
+  const isNotSynced =
+    unsyncedCount > 0 ||
+    isAuthExpired ||
+    syncStatus === "Offline" ||
+    syncStatus === "Sync incomplete";
 
   const navItems = [
     { name: "Dashboard", href: "/portal", icon: "📊", tabKey: "dashboard" as const },
@@ -105,7 +112,54 @@ function PortalNavContent({
 
       {/* Main Content Area */}
       <main className="flex-1 overflow-y-auto pb-28 md:pb-8 p-4 md:p-8">
-        <div className="mx-auto max-w-5xl">{children}</div>
+        <div className="mx-auto max-w-5xl">
+          {isNotSynced && (
+            <div
+              className={`mb-4 flex items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 shadow-lg ${
+                isAuthExpired
+                  ? "border-rose-500/40 bg-rose-500/15 text-rose-200"
+                  : "border-amber-500/40 bg-amber-500/15 text-amber-100"
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="text-xl shrink-0">{isAuthExpired ? "🔒" : "⚠️"}</span>
+                <div className="min-w-0">
+                  <p className="text-sm font-bold leading-tight">
+                    {isAuthExpired
+                      ? "Session Expired — Not Synced"
+                      : "Latest Data Not Synced With Cloud"}
+                  </p>
+                  <p className="text-xs opacity-85 mt-0.5 truncate">
+                    {isAuthExpired
+                      ? "Please log in again to save your latest changes."
+                      : unsyncedCount > 0
+                        ? `${unsyncedCount} ${unsyncedCount === 1 ? "change" : "changes"} waiting to sync.`
+                        : syncStatus === "Offline"
+                          ? "You appear to be offline."
+                          : "Cloud sync could not finish."}
+                  </p>
+                </div>
+              </div>
+              {isAuthExpired ? (
+                <button
+                  onClick={handleLogout}
+                  className="shrink-0 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-500 active:scale-95 transition cursor-pointer"
+                >
+                  Log In
+                </button>
+              ) : (
+                <button
+                  onClick={() => retrySync()}
+                  disabled={isSyncing}
+                  className="shrink-0 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-zinc-950 hover:bg-amber-400 active:scale-95 disabled:opacity-50 transition cursor-pointer"
+                >
+                  {isSyncing ? "Syncing..." : "Retry"}
+                </button>
+              )}
+            </div>
+          )}
+          {children}
+        </div>
       </main>
 
       {/* Bottom navigation bar for Mobile PWAs - Large, thumb-friendly touch targets */}
