@@ -426,8 +426,14 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
       const selectedAcc = accounts.find((a) => a._id === txData.accountId);
       const selectedCat = categories.find((c) => c._id === txData.categoryId);
 
+      const tempId = "temp_" + Date.now();
+      const idempotencyKey =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
       const tempTx: TransactionItem = {
-        _id: "temp_" + Date.now(),
+        _id: tempId,
         amount: txData.amount,
         type: txData.type,
         title: txData.title,
@@ -457,29 +463,83 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
         return next;
       });
 
-      // Queue for background sync
-      try {
-        const queue = JSON.parse(localStorage.getItem("pending_sync_transactions") || "[]");
-        queue.push({
-          amount: txData.amount,
-          type: txData.type,
-          title: txData.title,
-          accountId: txData.accountId,
-          categoryId: txData.categoryId,
-          description: txData.description,
-          date: txData.date,
-          currency: txData.currency,
-        });
-        localStorage.setItem("pending_sync_transactions", JSON.stringify(queue));
-      } catch (err) {
-        console.error("Local queue failed", err);
+      broadcastSync("transaction_added", tempTx);
+
+      // Sync directly with live server immediately (with offline queue fallback)
+      const token = localStorage.getItem("token") || sessionStorage.getItem("token");
+      const queueForOffline = () => {
+        try {
+          const queue = JSON.parse(localStorage.getItem("pending_sync_transactions") || "[]");
+          queue.push({
+            amount: txData.amount,
+            type: txData.type,
+            title: txData.title,
+            accountId: txData.accountId,
+            categoryId: txData.categoryId,
+            description: txData.description,
+            date: txData.date,
+            currency: txData.currency,
+          });
+          localStorage.setItem("pending_sync_transactions", JSON.stringify(queue));
+        } catch (err) {
+          console.error("Local queue failed", err);
+        }
+      };
+
+      if (!token) {
+        queueForOffline();
+        setSyncStatus("Session expired — please log in again");
+        return;
       }
 
-      broadcastSync("transaction_added", tempTx);
-      // Trigger silent background sync immediately
-      processSyncQueue(true);
+      try {
+        const res = await fetch("/api/v1/transactions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+            "Idempotency-Key": idempotencyKey,
+          },
+          body: JSON.stringify({
+            amount: txData.amount,
+            type: txData.type,
+            title: txData.title,
+            accountId: txData.accountId,
+            categoryId: txData.categoryId,
+            description: txData.description,
+            date: txData.date,
+            currency: txData.currency,
+          }),
+        });
+
+        if (res.status === 401) {
+          queueForOffline();
+          setSyncStatus("Session expired — please log in again");
+          return;
+        }
+
+        const json = await res.json();
+        if (res.ok && json.success && json.data) {
+          // Replace optimistic temp item with real server document immediately
+          setTransactions((prev) => {
+            const next = prev.map((t) => (t._id === tempId ? json.data : t));
+            localStorage.setItem("cached_transactions", JSON.stringify(next));
+            return next;
+          });
+          // Revalidate accounts/balance from live server so displayed total is exact
+          await refreshAllData(false);
+          broadcastSync("transaction_synced", json.data);
+          setSyncStatus(null);
+        } else {
+          queueForOffline();
+          setSyncStatus("Sync incomplete");
+        }
+      } catch {
+        queueForOffline();
+        setSyncStatus("Offline");
+      }
     },
-    [accounts, categories, broadcastSync, processSyncQueue]
+    [accounts, categories, broadcastSync, refreshAllData]
   );
 
   const updateTransaction = useCallback(
