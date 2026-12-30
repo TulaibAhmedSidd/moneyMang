@@ -122,6 +122,7 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
   const [isLoading, setIsLoading] = useState(true);
 
   const isSyncingRef = useRef(false);
+  const resyncRequestedRef = useRef(false);
   const prefetchedTabs = useRef<Set<string>>(new Set());
 
   // 1. Initial Instant Cache Hydration (0ms load time)
@@ -164,6 +165,15 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
         fetch("/api/v1/transactions?limit=2500", { headers, cache: "no-store" }).catch(() => null),
       ]);
 
+      if (
+        (accRes && accRes.status === 401) ||
+        (catRes && catRes.status === 401) ||
+        (txRes && txRes.status === 401)
+      ) {
+        setSyncStatus("Session expired — please log in again");
+        return;
+      }
+
       if (accRes && accRes.ok) {
         const accJson = await accRes.json();
         if (accJson.success && Array.isArray(accJson.data)) {
@@ -183,8 +193,25 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
       if (txRes && txRes.ok) {
         const txJson = await txRes.json();
         if (txJson.success && Array.isArray(txJson.data?.transactions)) {
-          setTransactions(txJson.data.transactions);
-          localStorage.setItem("cached_transactions", JSON.stringify(txJson.data.transactions));
+          // Preserve any unsynced temp_ transactions still waiting in the local queue
+          const pendingQueue = (() => {
+            try {
+              return JSON.parse(localStorage.getItem("pending_sync_transactions") || "[]");
+            } catch {
+              return [];
+            }
+          })();
+
+          setTransactions((prev) => {
+            const pendingTemps = pendingQueue.length > 0
+              ? prev.filter((t) => t.isPendingSync || t._id?.startsWith("temp_"))
+              : [];
+            const next = pendingTemps.length > 0
+              ? [...pendingTemps, ...txJson.data.transactions]
+              : txJson.data.transactions;
+            localStorage.setItem("cached_transactions", JSON.stringify(next));
+            return next;
+          });
         }
       }
     } catch (err) {
@@ -222,7 +249,10 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
 
   // 4. Offline Queue & Background Sync
   const processSyncQueue = useCallback(async (silent = true) => {
-    if (isSyncingRef.current) return;
+    if (isSyncingRef.current) {
+      resyncRequestedRef.current = true;
+      return;
+    }
     const token = localStorage.getItem("token") || sessionStorage.getItem("token");
     if (!token) return;
 
@@ -275,6 +305,7 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
       else localStorage.setItem("pending_sync_categories", JSON.stringify(remainingCats));
 
       // B. Sync New Transactions
+      let authExpired = false;
       const remainingTxs: any[] = [];
       for (const tx of pendingTxs) {
         let catId = tx.categoryId;
@@ -287,6 +318,11 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
             body: JSON.stringify({ ...tx, categoryId: catId }),
           });
+          if (res.status === 401) {
+            authExpired = true;
+            remainingTxs.push(tx);
+            continue;
+          }
           const json = await res.json();
           if (!json.success) remainingTxs.push(tx);
         } catch {
@@ -334,7 +370,11 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
       else localStorage.setItem("pending_delete_transactions", JSON.stringify(remainingDeletes));
 
       const totalLeft = remainingCats.length + remainingTxs.length + remainingEdits.length + remainingDeletes.length;
-      if (totalLeft === 0) {
+      if (authExpired) {
+        setSyncStatus("Session expired — please log in again");
+      } else if (totalLeft > 0) {
+        setSyncStatus("Sync incomplete");
+      } else {
         if (!silent) {
           setSyncStatus("Synced");
           setTimeout(() => setSyncStatus(null), 2500);
@@ -343,14 +383,20 @@ export function PortalDataProvider({ children }: { children: React.ReactNode }) 
         }
       }
 
-      // Revalidate in background to align with cloud DB state
-      refreshAllData(false);
+      // Revalidate in background to align with cloud DB state (only if all queued items flushed)
+      if (!authExpired && totalLeft === 0) {
+        refreshAllData(false);
+      }
     } catch (e) {
       console.error("Queue sync error:", e);
       setSyncStatus("Offline");
     } finally {
       isSyncingRef.current = false;
       setIsSyncing(false);
+      if (resyncRequestedRef.current) {
+        resyncRequestedRef.current = false;
+        processSyncQueue(true);
+      }
     }
   }, [refreshAllData]);
 
